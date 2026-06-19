@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Khutba på svenska</title>
+
+<!--
+  ============================================================
+  KHUTBA PÅ SVENSKA — live-översättning (v1, för test)
+  ============================================================
+  Så här kör du:
+  1. Skapa en gratis Azure-resurs "Speech service" (Azure AI Speech).
+     Kopiera NYCKEL och REGION (t.ex. "westeurope", "swedencentral").
+  2. Öppna appen, tryck på kugghjulet, klistra in nyckel + region,
+     välj dialekt. Tryck Spara.
+  3. Tryck Starta när khutban börjar. Svensk text dyker upp live.
+
+  TESTA på din inspelning: spela upp filen i en högtalare och håll
+  telefonen intill — eller kör i moskén med mikrofon nära mixern.
+
+  OBS säkerhet: nyckeln ligger här i webbläsaren. Det är OK för test
+  och privat bruk. INNAN ni lägger ut den publikt för hela församlingen
+  måste nyckeln flyttas till en liten backend som delar ut korta tokens
+  (annars kan vem som helst läsa nyckeln i källkoden).
+  ============================================================
+-->
+
+<script src="https://aka.ms/csspeech/jsbrowserpackageraw"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Spectral:ital,wght@0,400;0,500;0,600;1,400&family=Hanken+Grotesk:wght@400;500;600;700&family=Amiri:wght@400;700&display=swap" rel="stylesheet">
+
+<style>
+  :root{
+    --bg:#0E1A17;
+    --surface:#15241F;
+    --raised:#1B2E28;
+    --ink:#F2EFE6;
+    --ink-dim:#7E8C86;
+    --line:#243530;
+    --gold:#C9A86A;
+    --gold-soft:#9E8857;
+    --clay:#C5705D;
+    --reading-size:1.6rem;
+  }
+
+  *{box-sizing:border-box;}
+  html,body{height:100%;}
+  body{
+    margin:0;
+    background:var(--bg);
+    color:var(--ink);
+    font-family:"Hanken Grotesk",system-ui,sans-serif;
+    display:flex;
+    flex-direction:column;
+    height:100dvh;
+    overflow:hidden;
+    -webkit-font-smoothing:antialiased;
+  }
+
+  /* ---------- Topbar ---------- */
+  .topbar{
+    flex:0 0 auto;
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:.75rem;
+    padding:calc(env(safe-area-inset-top) + .85rem) 1.1rem .85rem;
+    border-bottom:1px solid var(--line);
+    background:linear-gradient(var(--bg),rgba(14,26,23,.85));
+  }
+  .brand{display:flex;align-items:center;gap:.6rem;min-width:0;}
+  .mark{
+    width:9px;height:9px;border-radius:50%;
+    background:var(--ink-dim);flex:0 0 auto;
+    transition:background .4s ease, box-shadow .4s ease;
+  }
+  body.live .mark{
+    background:var(--gold);
+    box-shadow:0 0 0 0 rgba(201,168,106,.55);
+    animation:pulse 2.4s ease-out infinite;
+  }
+  @keyframes pulse{
+    0%{box-shadow:0 0 0 0 rgba(201,168,106,.45);}
+    100%{box-shadow:0 0 0 14px rgba(201,168,106,0);}
+  }
+  .title{
+    font-weight:600;font-size:.95rem;letter-spacing:.01em;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .status{
+    font-size:.78rem;color:var(--ink-dim);
+    white-space:nowrap;
+  }
+  body.live .status{color:var(--gold);}
+  .iconbtn{
+    flex:0 0 auto;
+    width:42px;height:42px;border-radius:12px;
+    border:1px solid var(--line);background:var(--raised);
+    color:var(--ink-dim);font-size:1.15rem;cursor:pointer;
+    display:grid;place-items:center;
+    transition:color .2s,border-color .2s;
+  }
+  .iconbtn:hover{color:var(--ink);border-color:var(--gold-soft);}
+
+  /* ---------- Reading area ---------- */
+  .stage{
+    flex:1 1 auto;
+    overflow-y:auto;
+    padding:1.4rem 1.25rem 1rem;
+    scroll-behavior:smooth;
+    -webkit-overflow-scrolling:touch;
+  }
+  .stream{
+    max-width:42rem;margin:0 auto;
+    display:flex;flex-direction:column;gap:1.05rem;
+  }
+  .line{
+    font-family:"Spectral",Georgia,serif;
+    font-size:var(--reading-size);
+    line-height:1.5;
+    color:var(--ink);
+    letter-spacing:.005em;
+    margin:0;
+  }
+  .line.interim{
+    color:var(--ink-dim);
+    font-style:italic;
+  }
+  .line .ar{
+    display:block;
+    font-family:"Amiri",serif;
+    direction:rtl;
+    font-size:calc(var(--reading-size) * .78);
+    color:var(--gold-soft);
+    margin-top:.3rem;
+    line-height:1.7;
+  }
+  body:not(.show-ar) .line .ar{display:none;}
+
+  .empty{
+    height:100%;
+    display:flex;flex-direction:column;
+    align-items:center;justify-content:center;
+    text-align:center;gap:.65rem;
+    color:var(--ink-dim);padding:2rem 1rem;
+  }
+  .empty .glyph{
+    font-family:"Amiri",serif;font-size:2.6rem;color:var(--gold-soft);
+    line-height:1;
+  }
+  .empty p{margin:0;font-size:1rem;max-width:22rem;}
+
+  /* ---------- Dock ---------- */
+  .dock{
+    flex:0 0 auto;
+    display:flex;flex-direction:column;align-items:center;gap:.55rem;
+    padding:1rem 1rem calc(env(safe-area-inset-bottom) + 1.1rem);
+    border-top:1px solid var(--line);
+    background:var(--surface);
+  }
+  .mainbtn{
+    appearance:none;border:none;cursor:pointer;
+    font-family:inherit;font-weight:600;font-size:1.05rem;
+    color:#10201A;background:var(--gold);
+    height:60px;width:min(100%,26rem);border-radius:16px;
+    display:flex;align-items:center;justify-content:center;gap:.6rem;
+    transition:transform .12s ease, background .2s ease, filter .2s;
+  }
+  .mainbtn:hover{filter:brightness(1.05);}
+  .mainbtn:active{transform:scale(.98);}
+  body.live .mainbtn{
+    background:transparent;color:var(--clay);
+    border:1.5px solid var(--clay);
+  }
+  .dot{width:.6rem;height:.6rem;border-radius:50%;background:currentColor;}
+  body.live .dot{border-radius:2px;}
+  .disclaimer{
+    font-size:.72rem;color:var(--ink-dim);text-align:center;
+    max-width:24rem;
+  }
+
+  /* ---------- Sheet ---------- */
+  .scrim{
+    position:fixed;inset:0;background:rgba(6,12,10,.6);
+    backdrop-filter:blur(2px);
+    opacity:0;pointer-events:none;transition:opacity .25s;z-index:20;
+  }
+  .scrim.open{opacity:1;pointer-events:auto;}
+  .sheet{
+    position:fixed;left:0;right:0;bottom:0;z-index:21;
+    background:var(--surface);
+    border-top:1px solid var(--line);
+    border-radius:20px 20px 0 0;
+    padding:1.4rem 1.25rem calc(env(safe-area-inset-bottom) + 1.4rem);
+    transform:translateY(100%);transition:transform .3s cubic-bezier(.2,.7,.2,1);
+    max-height:90dvh;overflow-y:auto;
+    max-width:34rem;margin:0 auto;
+  }
+  .sheet.open{transform:translateY(0);}
+  .sheet h2{
+    margin:.2rem 0 1.1rem;font-size:1.05rem;font-weight:700;
+  }
+  .field{margin-bottom:1rem;}
+  .field label{
+    display:block;font-size:.8rem;font-weight:600;color:var(--ink);
+    margin-bottom:.4rem;
+  }
+  .field .hint{font-weight:400;color:var(--ink-dim);font-size:.74rem;}
+  .field input,.field select{
+    width:100%;height:46px;padding:0 .85rem;
+    background:var(--bg);color:var(--ink);
+    border:1px solid var(--line);border-radius:11px;
+    font-family:inherit;font-size:.95rem;
+  }
+  .field input:focus,.field select:focus{
+    outline:2px solid var(--gold-soft);outline-offset:1px;border-color:transparent;
+  }
+  .row{display:flex;gap:.7rem;}
+  .row .field{flex:1;}
+
+  .toggle{
+    display:flex;align-items:center;justify-content:space-between;
+    padding:.7rem 0;border-top:1px solid var(--line);
+  }
+  .toggle span{font-size:.9rem;}
+  .switch{
+    position:relative;width:48px;height:28px;flex:0 0 auto;
+    background:var(--line);border-radius:99px;cursor:pointer;
+    transition:background .2s;border:none;
+  }
+  .switch::after{
+    content:"";position:absolute;top:3px;left:3px;
+    width:22px;height:22px;border-radius:50%;background:var(--ink-dim);
+    transition:transform .2s,background .2s;
+  }
+  .switch[aria-checked="true"]{background:var(--gold-soft);}
+  .switch[aria-checked="true"]::after{transform:translateX(20px);background:var(--ink);}
+
+  .sizerow{display:flex;align-items:center;gap:.9rem;padding:.5rem 0;}
+  .sizerow input[type=range]{flex:1;accent-color:var(--gold);}
+  .sizerow .lbl{font-size:.9rem;}
+
+  .savebtn{
+    width:100%;height:50px;margin-top:.4rem;
+    background:var(--gold);color:#10201A;border:none;border-radius:12px;
+    font-family:inherit;font-weight:600;font-size:1rem;cursor:pointer;
+  }
+  .savebtn:active{transform:scale(.99);}
+
+  .note{
+    font-size:.74rem;color:var(--ink-dim);line-height:1.5;
+    margin-top:1rem;padding-top:.9rem;border-top:1px solid var(--line);
+  }
+
+  /* ---------- Toast ---------- */
+  .toast{
+    position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 6.5rem);
+    transform:translate(-50%,1rem);
+    background:var(--raised);color:var(--ink);
+    border:1px solid var(--clay);
+    padding:.7rem 1rem;border-radius:12px;font-size:.85rem;
+    max-width:90vw;text-align:center;
+    opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;z-index:30;
+  }
+  .toast.show{opacity:1;transform:translate(-50%,0);}
+
+  @media (prefers-reduced-motion: reduce){
+    *{animation:none !important;scroll-behavior:auto !important;}
+    .scrim,.sheet,.toast,.mainbtn{transition:none;}
+  }
+  :focus-visible{outline:2px solid var(--gold);outline-offset:2px;}
+</style>
+</head>
+<body>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true"></span>
+      <span class="title">Khutba på svenska</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:.7rem;">
+      <span class="status" id="status">Redo</span>
+      <button class="iconbtn" id="openSettings" aria-label="Inställningar">⚙</button>
+    </div>
+  </header>
+
+  <main class="stage" id="stage">
+    <div class="stream" id="stream">
+      <div class="empty" id="empty">
+        <span class="glyph" aria-hidden="true">۞</span>
+        <p>Tryck <strong>Starta</strong> när khutban börjar. Den svenska översättningen visas här, rad för rad.</p>
+      </div>
+    </div>
+  </main>
+
+  <div class="dock">
+    <button class="mainbtn" id="mainbtn">
+      <span class="dot" aria-hidden="true"></span>
+      <span id="mainlabel">Starta</span>
+    </button>
+    <p class="disclaimer">Automatisk översättning – kan innehålla fel.</p>
+  </div>
+
+  <!-- Settings -->
+  <div class="scrim" id="scrim"></div>
+  <section class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="Inställningar">
+    <h2>Inställningar</h2>
+
+    <div class="field">
+      <label for="key">Azure-nyckel <span class="hint">– från din Speech-resurs</span></label>
+      <input id="key" type="password" autocomplete="off" placeholder="Klistra in nyckeln" />
+    </div>
+
+    <div class="row">
+      <div class="field">
+        <label for="region">Region</label>
+        <input id="region" type="text" autocomplete="off" placeholder="t.ex. swedencentral" />
+      </div>
+      <div class="field">
+        <label for="dialect">Dialekt</label>
+        <select id="dialect">
+          <option value="ar-SA">Standard / MSA (ar-SA)</option>
+          <option value="ar-EG">Egyptiska (ar-EG)</option>
+          <option value="ar-AE">Gulf (ar-AE)</option>
+          <option value="ar-JO">Levantinska (ar-JO)</option>
+          <option value="ar-SY">Syriska (ar-SY)</option>
+          <option value="ar-IQ">Irakiska (ar-IQ)</option>
+          <option value="ar-MA">Marockanska (ar-MA)</option>
+          <option value="ar-DZ">Algeriska (ar-DZ)</option>
+          <option value="ar-LB">Libanesiska (ar-LB)</option>
+          <option value="ar-KW">Kuwaitiska (ar-KW)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="toggle">
+      <span>Visa arabisk text under</span>
+      <button class="switch" id="arSwitch" role="switch" aria-checked="false" aria-label="Visa arabisk text"></button>
+    </div>
+
+    <div class="sizerow">
+      <span class="lbl">Textstorlek</span>
+      <input type="range" id="size" min="1.2" max="2.6" step="0.1" value="1.6" aria-label="Textstorlek" />
+    </div>
+
+    <button class="savebtn" id="saveBtn">Spara</button>
+
+    <p class="note">
+      Khutba-ordlista är inbyggd för att hjälpa taligenkänningen med religiösa termer.
+      Nyckeln sparas bara lokalt i den här webbläsaren. Innan appen läggs ut publikt
+      för hela församlingen bör nyckeln flyttas till en backend.
+    </p>
+  </section>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+(function(){
+  "use strict";
+  const SDK = window.SpeechSDK;
+
+  // ---- element refs ----
+  const el = id => document.getElementById(id);
+  const body = document.body;
+  const stage = el("stage"), stream = el("stream"), empty = el("empty");
+  const statusEl = el("status");
+  const mainbtn = el("mainbtn"), mainlabel = el("mainlabel");
+  const scrim = el("scrim"), sheet = el("sheet");
+  const keyIn = el("key"), regionIn = el("region"), dialectIn = el("dialect");
+  const arSwitch = el("arSwitch"), sizeIn = el("size");
+
+  // ---- khutba vocabulary (biases recognition toward sermon language) ----
+  const PHRASES = [
+    "الله","خطبة","الجمعة","الصلاة","محمد","النبي","رسول الله","القرآن",
+    "الحمد لله","بسم الله الرحمن الرحيم","السلام عليكم","الله أكبر","سبحان الله",
+    "أستغفر الله","صلى الله عليه وسلم","الآخرة","الجنة","النار","التقوى",
+    "الإيمان","العبادة","رمضان","الزكاة","الصيام","الحج","الدعاء","الأمة"
+  ];
+
+  // ---- settings (localStorage with graceful fallback) ----
+  const settings = { key:"", region:"", dialect:"ar-SA", showAr:false, size:1.6 };
+  function loadSettings(){
+    try{
+      const raw = localStorage.getItem("khutba_settings");
+      if(raw) Object.assign(settings, JSON.parse(raw));
+    }catch(e){/* storage blocked – stay in memory */}
+    keyIn.value = settings.key;
+    regionIn.value = settings.region;
+    dialectIn.value = settings.dialect;
+    arSwitch.setAttribute("aria-checked", String(settings.showAr));
+    sizeIn.value = settings.size;
+    applyView();
+  }
+  function saveSettings(){
+    settings.key = keyIn.value.trim();
+    settings.region = regionIn.value.trim();
+    settings.dialect = dialectIn.value;
+    settings.showAr = arSwitch.getAttribute("aria-checked")==="true";
+    settings.size = parseFloat(sizeIn.value);
+    try{ localStorage.setItem("khutba_settings", JSON.stringify(settings)); }catch(e){}
+    applyView();
+  }
+  function applyView(){
+    body.classList.toggle("show-ar", settings.showAr);
+    document.documentElement.style.setProperty("--reading-size", settings.size+"rem");
+  }
+
+  // ---- toast ----
+  let toastT;
+  function toast(msg){
+    const t = el("toast"); t.textContent = msg; t.classList.add("show");
+    clearTimeout(toastT); toastT = setTimeout(()=>t.classList.remove("show"), 4200);
+  }
+
+  // ---- sheet open/close ----
+  function openSheet(){ scrim.classList.add("open"); sheet.classList.add("open"); }
+  function closeSheet(){ scrim.classList.remove("open"); sheet.classList.remove("open"); }
+  el("openSettings").addEventListener("click", openSheet);
+  scrim.addEventListener("click", closeSheet);
+  el("saveBtn").addEventListener("click", ()=>{ saveSettings(); closeSheet(); toast("Sparat."); });
+  arSwitch.addEventListener("click", ()=>{
+    const on = arSwitch.getAttribute("aria-checked")==="true";
+    arSwitch.setAttribute("aria-checked", String(!on));
+  });
+  sizeIn.addEventListener("input", ()=>{
+    document.documentElement.style.setProperty("--reading-size", sizeIn.value+"rem");
+  });
+
+  // ---- transcript rendering ----
+  let interimEl = null;
+  function clearEmpty(){ if(empty && empty.parentNode) empty.remove(); }
+  function makeLine(sv, ar, interim){
+    const p = document.createElement("p");
+    p.className = "line" + (interim ? " interim" : "");
+    const txt = document.createElement("span");
+    txt.className = "sv";
+    txt.textContent = sv || "";
+    p.appendChild(txt);
+    if(ar){
+      const span = document.createElement("span");
+      span.className = "ar"; span.textContent = ar;
+      p.appendChild(span);
+    }
+    return p;
+  }
+  function atBottom(){ return stage.scrollHeight - stage.scrollTop - stage.clientHeight < 80; }
+  function scrollDown(){ stage.scrollTop = stage.scrollHeight; }
+
+  function showInterim(sv, ar){
+    clearEmpty();
+    const stick = atBottom();
+    if(!interimEl){
+      interimEl = makeLine(sv, ar, true);
+      stream.appendChild(interimEl);
+    }else{
+      interimEl.querySelector(".sv").textContent = sv;
+      let arSpan = interimEl.querySelector(".ar");
+      if(ar){
+        if(!arSpan){ arSpan=document.createElement("span"); arSpan.className="ar"; interimEl.appendChild(arSpan); }
+        arSpan.textContent = ar;
+      }
+    }
+    if(stick) scrollDown();
+  }
+  function commitFinal(sv, ar){
+    clearEmpty();
+    const stick = atBottom();
+    if(interimEl){ interimEl.remove(); interimEl = null; }
+    if(sv && sv.trim()){ stream.appendChild(makeLine(sv, ar, false)); }
+    if(stick) scrollDown();
+  }
+
+  // ---- recognizer lifecycle ----
+  let recognizer = null, running = false;
+
+  function setStatus(text, live){
+    statusEl.textContent = text;
+    body.classList.toggle("live", !!live);
+    mainlabel.textContent = live ? "Stoppa" : "Starta";
+  }
+
+  function start(){
+    if(!SDK){ toast("Kunde inte ladda taligenkänningen. Kontrollera internet."); return; }
+    if(!settings.key || !settings.region){
+      openSheet(); toast("Fyll i Azure-nyckel och region först."); return;
+    }
+    let cfg;
+    try{
+      cfg = SDK.SpeechTranslationConfig.fromSubscription(settings.key, settings.region);
+    }catch(e){ toast("Fel nyckel eller region."); return; }
+    cfg.speechRecognitionLanguage = settings.dialect;
+    cfg.addTargetLanguage("sv");
+
+    const audio = SDK.AudioConfig.fromDefaultMicrophoneInput();
+    recognizer = new SDK.TranslationRecognizer(cfg, audio);
+
+    try{
+      const plg = SDK.PhraseListGrammar.fromRecognizer(recognizer);
+      PHRASES.forEach(p => plg.addPhrase(p));
+    }catch(e){/* phrase list optional */}
+
+    recognizer.recognizing = (s,e)=>{
+      const sv = e.result.translations && e.result.translations.get("sv");
+      showInterim(sv || "", e.result.text || "");
+    };
+    recognizer.recognized = (s,e)=>{
+      if(e.result.reason === SDK.ResultReason.TranslatedSpeech){
+        const sv = e.result.translations.get("sv");
+        commitFinal(sv || "", e.result.text || "");
+      }
+    };
+    recognizer.canceled = (s,e)=>{
+      const reason = (e.errorDetails || "").toString();
+      if(/auth|key|denied|401|403/i.test(reason)) toast("Nyckeln eller regionen avvisades. Kontrollera dem.");
+      else if(reason) toast("Avbröts: " + reason.slice(0,90));
+      stop(true);
+    };
+    recognizer.sessionStopped = ()=> stop(true);
+
+    setStatus("Startar …", true);
+    recognizer.startContinuousRecognitionAsync(
+      ()=>{ running = true; setStatus("Lyssnar …", true); },
+      err=>{ toast("Kunde inte starta mikrofonen."); stop(true); }
+    );
+  }
+
+  function stop(){
+    if(interimEl){ interimEl.remove(); interimEl = null; }
+    const r = recognizer; recognizer = null; running = false;
+    setStatus("Redo", false);
+    if(r){
+      try{ r.stopContinuousRecognitionAsync(()=>r.close(), ()=>r.close()); }catch(e){}
+    }
+  }
+
+  mainbtn.addEventListener("click", ()=>{ running ? stop() : start(); });
+
+  // init
+  loadSettings();
+})();
+</script>
+</body>
+</html>
